@@ -390,17 +390,20 @@ const LOGO_SRC = (s => s.startsWith("%%") ? "assets/adroit-logo.svg" : s)("data:
 const SCOPES = ["User.Read", "Files.ReadWrite.All"];
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const CEO_TABLES = ["Tasks", "Ventures", "Subtasks"];
-const KC_TABLES = ["Tasks", "Subtasks", "Partners"];
+/* Ventures with their own partner dashboard, by the Ventures table's Link value: which tables to read and which statuses the partner may set. */
+const LINK_TABLES = {kc: ["Tasks", "Subtasks", "Partners"], pb: ["Tasks", "Subtasks", "People"]};
+const isLinked = v => !!LINK_TABLES[v?.Link];
 const SCHEMA = {
   Tasks: ["TaskID","Venture","Title","NextStep","Why","Type","Priority","Status","DueDate","WaitingOn","Notes","SourceRef","Source","CreatedBy","CreatedAt","UpdatedBy","UpdatedAt","CompletedAt","AgentSyncedAt"],
   Subtasks: ["SubtaskID","TaskID","Order","Title","Owner","DueDate","Status","UpdatedBy","UpdatedAt","CompletedAt"],
   Ventures: ["Key","Name","Prefix","ColorHex","Order","Link","DriveId","ItemId","DashboardURL","Active"],
   ActivityLog: ["Timestamp","User","Action","TaskID","Details"]
 };
-const KEYS = {Tasks:"TaskID", Subtasks:"SubtaskID", Ventures:"Key", Partners:"ShortName"};
+const KEYS = {Tasks:"TaskID", Subtasks:"SubtaskID", Ventures:"Key", Partners:"ShortName", People:"ShortName"};
 const DATE_COLS = new Set(["DueDate","StartDate","Date"]);
 const LOCAL_STATUSES = ["Not started","In progress","Waiting","Done","Dropped"];
 const KC_STATUSES = ["Not started","In progress","Blocked","Done","To confirm"];
+const LINK_STATUSES = {kc: KC_STATUSES, pb: ["Not started","In progress","Blocked","Done"]};
 const CLOSED = new Set(["Done","Dropped"]);
 const WAITS = new Set(["Waiting","Blocked"]);
 const PRI_FROM_KC = {High:"P1", Medium:"P2", Low:"P3"};
@@ -635,7 +638,7 @@ async function refresh(first=false){
   try {
     const data = await S.ceo.readAll();
     S.data = data; S.error = null;
-    await Promise.all(ventures().filter(v => v.Link === "kc").map(loadLinked));
+    await Promise.all(ventures().filter(isLinked).map(loadLinked));
     S.loading = false; S.lastSync = new Date(); setSync("ok");
   } catch(e){ console.error(e); S.error = friendlyError(e); S.loading = false; setSync("off"); }
   finally { S.syncing = false; }
@@ -647,12 +650,12 @@ async function loadLinked(v){
   let L = S.links[v.Key];
   if (!L){
     if (S.mode === "preview" || !v.DriveId || !v.ItemId){ S.links[v.Key] = {error: "This venture's dashboard workbook is not set in the Ventures table."}; return; }
-    L = S.links[v.Key] = {store: new GraphStore(Auth, v.DriveId, v.ItemId, KC_TABLES)};
+    L = S.links[v.Key] = {store: new GraphStore(Auth, v.DriveId, v.ItemId, LINK_TABLES[v.Link])};
   }
   if (!L.store) return;
   try {
     L.data = await L.store.readAll();
-    const p = (L.data.Partners || []).find(p => (p.Email || "").toLowerCase() === (S.me.email || "").toLowerCase());
+    const p = (L.data.Partners || L.data.People || []).find(p => (p.Email || "").toLowerCase() === (S.me.email || "").toLowerCase());
     L.me = p ? p.ShortName : null;
     L.error = p ? null : `You are not on the ${v.Name} partner list with ${S.me.email}.`;
   } catch(e){ console.error(e); L.error = friendlyError(e, `the ${v.Name} workbook`); }
@@ -687,7 +690,7 @@ function vStyle(v){
 function buildItems(){
   const out = [];
   for (const v of ventures()){
-    if (v.Link === "kc"){
+    if (isLinked(v)){
       const L = S.links[v.Key]; if (!L?.data || !L.me) continue;
       const tasks = L.data.Tasks || [], subs = L.data.Subtasks || [];
       for (const t of tasks) if (t.Lead === L.me){
@@ -966,7 +969,7 @@ function openDay(iso){
 }
 
 /* ---------- status menu ---------- */
-function statusesFor(it){ return it.kind === "kc" ? KC_STATUSES : LOCAL_STATUSES; }
+function statusesFor(it){ return it.kind === "kc" ? (LINK_STATUSES[it.v.Link] || KC_STATUSES) : LOCAL_STATUSES; }
 function openMenu(btn){
   const it = buildItems().find(x => x.key === btn.dataset.status); if (!it || !canDone(it)) return;
   const menu = $("#stMenu");
@@ -1295,15 +1298,15 @@ async function createTask(f){
   const stamp = nowStamp(); let newId = null;
   const btn = f.querySelector('[type="submit"]'); btn.disabled = true;
   let ok;
-  if (v.Link === "kc"){
-    const L = S.links[v.Key];
+  if (isLinked(v)){
+    const L = S.links[v.Key], pre = v.Prefix || v.Link.toUpperCase();
     ok = await guarded(async () => {
       await L.store.session(async () => {
-        const tasks = await L.store.readTable("Tasks");
-        const n = Math.max(0, ...tasks.map(t => +((t.TaskID||"").match(/^KC-(\d{4})$/)||[0,0])[1])) + 1;
-        newId = `KC-${String(n).padStart(4,"0")}`;
-        await L.store.add("Tasks", [{TaskID:newId, Title:title, Description:"", Domain:f.Domain.value || "Cross-cutting", Lead:L.me, Support:"", Priority:PRI_TO_KC[f.Priority.value], Status:"Needs sub-tasks",
-          StartDate:todayISO(), DueDate:due, Recurrence:"None", Source:"CEO Tasks tracker", AllPartnerApproval:"No", BlockedReason:"", Notes:clean(f.Notes.value), CreatedBy:L.me, CreatedAt:stamp, UpdatedBy:L.me, UpdatedAt:stamp, CompletedAt:""}]);
+        const tasks = await L.store.readTable("Tasks"), re = new RegExp(`^${pre}-(\\d{4})$`);
+        const n = Math.max(0, ...tasks.map(t => +((t.TaskID||"").match(re)||[0,0])[1])) + 1;
+        newId = `${pre}-${String(n).padStart(4,"0")}`;
+        await L.store.add("Tasks", [{TaskID:newId, Title:title, Description:"", Domain:f.Domain.value || "Cross-cutting", ClientCode:"", Lead:L.me, Support:"", Priority:PRI_TO_KC[f.Priority.value], Status:"Needs sub-tasks",
+          StartDate:todayISO(), DueDate:due, Recurrence:"None", Source:"CEO Tasks tracker", SignOffNeeded:"", AllPartnerApproval:"No", BlockedReason:"", Notes:clean(f.Notes.value), CreatedBy:L.me, CreatedAt:stamp, UpdatedBy:L.me, UpdatedAt:stamp, CompletedAt:""}]);
         await L.store.add("ActivityLog", [logRow(L.me, "Task added", newId, `${title} | lead ${L.me} (from CEO Tasks)`)]);
       });
       return true;
