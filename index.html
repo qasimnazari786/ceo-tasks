@@ -391,8 +391,10 @@ const SCOPES = ["User.Read", "Files.ReadWrite.All"];
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const CEO_TABLES = ["Tasks", "Ventures", "Subtasks"];
 /* Ventures with their own partner dashboard, by the Ventures table's Link value: which tables to read and which statuses the partner may set. */
-const LINK_TABLES = {kc: ["Tasks", "Subtasks", "Partners"], pb: ["Tasks", "Subtasks", "People"]};
+const LINK_TABLES = {kc: ["Tasks", "Subtasks", "Partners"], pb: ["Tasks", "Subtasks", "People"], sol: ["Tasks", "Subtasks", "People"]};
 const isLinked = v => !!LINK_TABLES[v?.Link];
+/* Dashboards whose own rules (routed sub-tasks from the start) mean new tasks must be added there, not here. */
+const LINK_NO_ADD = new Set(["sol"]);
 const SCHEMA = {
   Tasks: ["TaskID","Venture","Title","NextStep","Why","Type","Priority","Status","DueDate","WaitingOn","Notes","SourceRef","Source","CreatedBy","CreatedAt","UpdatedBy","UpdatedAt","CompletedAt","AgentSyncedAt"],
   Subtasks: ["SubtaskID","TaskID","Order","Title","Owner","DueDate","Status","UpdatedBy","UpdatedAt","CompletedAt"],
@@ -403,7 +405,7 @@ const KEYS = {Tasks:"TaskID", Subtasks:"SubtaskID", Ventures:"Key", Partners:"Sh
 const DATE_COLS = new Set(["DueDate","StartDate","Date"]);
 const LOCAL_STATUSES = ["Not started","In progress","Waiting","Done","Dropped"];
 const KC_STATUSES = ["Not started","In progress","Blocked","Done","To confirm"];
-const LINK_STATUSES = {kc: KC_STATUSES, pb: ["Not started","In progress","Blocked","Done"]};
+const LINK_STATUSES = {kc: KC_STATUSES, pb: ["Not started","In progress","Blocked","Done"], sol: ["Not started","In progress","Blocked","Done"]};
 const CLOSED = new Set(["Done","Dropped"]);
 const WAITS = new Set(["Waiting","Blocked"]);
 const PRI_FROM_KC = {High:"P1", Medium:"P2", Low:"P3"};
@@ -1266,7 +1268,7 @@ function openAddForm(){
   dlg.innerHTML = `<form method="dialog" id="addForm">
     <div class="sheet-h"><b class="disp" style="font-size:18px;color:var(--head)">Add a task</b><button type="button" class="icon-btn x" data-x aria-label="Close">${ICON.x}</button></div>
     <div class="sheet-b">
-      <label class="fld"><span>Venture</span><select class="inp" name="Venture">${vs.map(v => `<option value="${esc(v.Key)}" ${v.Key===pre?"selected":""} ${v.Link && !S.links[v.Key]?.me ? "disabled" : ""}>${esc(v.Name)}${v.Link ? " (adds to its dashboard)" : ""}</option>`).join("")}</select></label>
+      <label class="fld"><span>Venture</span><select class="inp" name="Venture">${vs.map(v => `<option value="${esc(v.Key)}" ${v.Key===pre?"selected":""} ${v.Link && (!S.links[v.Key]?.me || LINK_NO_ADD.has(v.Link)) ? "disabled" : ""}>${esc(v.Name)}${LINK_NO_ADD.has(v.Link) ? " (add on its own dashboard)" : v.Link ? " (adds to its dashboard)" : ""}</option>`).join("")}</select></label>
       <label class="fld"><span>Task</span><textarea class="inp title" name="Title" rows="2" required placeholder="Start with a verb, for example: Send the revised budget to the partner"></textarea></label>
       <div class="grid3">
         <label class="fld"><span>Due date</span><input class="inp" type="date" name="DueDate" min="${todayISO()}"></label>
@@ -1298,6 +1300,7 @@ async function createTask(f){
   const stamp = nowStamp(); let newId = null;
   const btn = f.querySelector('[type="submit"]'); btn.disabled = true;
   let ok;
+  if (LINK_NO_ADD.has(v.Link)){ toast(`Add ${v.Name} tasks on the ${v.Name} dashboard. They show here once added.`); btn.disabled = false; return; }
   if (isLinked(v)){
     const L = S.links[v.Key], pre = v.Prefix || v.Link.toUpperCase();
     ok = await guarded(async () => {
